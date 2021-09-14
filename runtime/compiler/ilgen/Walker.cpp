@@ -38,6 +38,7 @@
 #include "exceptions/FSDFailure.hpp"
 #include "exceptions/RuntimeFailure.hpp"
 #include "optimizer/TransformUtil.hpp"
+#include "il/AutomaticSymbol.hpp"
 #include "il/Node.hpp"
 #include "il/Node_inlines.hpp"
 #include "il/TreeTop.hpp"
@@ -2004,38 +2005,45 @@ TR_J9ByteCodeIlGenerator::genArrayBoundsCheck(TR::Node * offset, int32_t width)
 void
 TR_J9ByteCodeIlGenerator::calculateElementAddressInContiguousArray(int32_t width, int32_t headerSize)
    {
+   traceMsg(comp(), "In calculateElementAddressInContiguousArray\n");
    const bool isForArrayAccess = true;
    int32_t shift = TR::TransformUtil::convertWidthToShift(width);
    if (shift)
       {
+      traceMsg(comp(), "shift > 0 (i.e., is true)\n");
       loadConstant(TR::iconst, shift);
       // generate a TR::aladd instead if required
       if (comp()->target().is64Bit())
          {
-         // stack is now ...index,shift<===
+         // stack is now ...aryRef,index,shift<===
          TR::Node *second = pop();
          genUnary(TR::i2l, isForArrayAccess);
          push(second);
          genBinary(TR::lshl);
+         // stack is now ...aryRef,index+shift<===
          }
       else
          genBinary(TR::ishl);
       }
+   // stack is now ...aryRef,index+shift<===
    if (comp()->target().is64Bit())
       {
       if (headerSize > 0)
          {
+         traceMsg(comp(), "64 bit and headerSize > 0\n");
          loadConstant(TR::lconst, (int64_t)headerSize);
          // shift could have been null here (if no scaling is done for the index
          // ...so check for that and introduce an i2l if required for the aladd
-         // stack now is ....index,loadConst<===
+         // stack now is ....aryRef,index,loadConst<===
          if (!shift)
             {
             TR::Node *second = pop();
             genUnary(TR::i2l, isForArrayAccess);
             push(second);
             }
+         // stack now is ....aryRef,index,loadConst<===
          genBinary(TR::ladd);
+         // stack now is ....aryRef,index+loadConst<===
          }
       else if ((headerSize == 0) && (!shift))
          {
@@ -2043,6 +2051,7 @@ TR_J9ByteCodeIlGenerator::calculateElementAddressInContiguousArray(int32_t width
          }
 
       genBinary(TR::aladd);
+      // stack now is ....aryRef+index+loadConst<===
       }
    else
       {
@@ -2054,6 +2063,41 @@ TR_J9ByteCodeIlGenerator::calculateElementAddressInContiguousArray(int32_t width
       genBinary(TR::aiadd);
       }
    }
+
+#if defined(TR_TARGET_64BIT)
+void
+TR_J9ByteCodeIlGenerator::calculateElementAddressInContiguousArray(int32_t width)
+   {
+   traceMsg(comp(), "In calculateElementAddressInContiguousArray(int32_t)\n");
+   const bool isForArrayAccess = true;
+   int32_t shift = TR::TransformUtil::convertWidthToShift(width);
+
+   // Stack is now ...,aryRef,index<===
+   TR::Node* index = pop();
+   TR::Node* arrayBase = pop();
+
+   traceMsg(comp(), "walker.cpp:createContiguousArrayView: entering method.\n");
+   TR::SymbolReference *dataAddrFieldOffset = symRefTab()->findOrCreateGenericIntShadowSymbolReference(fej9()->getOffsetOfContiguousDataAddrField());
+   TR::Node *firstArrayElementAddress = TR::Node::createWithSymRef(TR::aloadi, 1, arrayBase, 0, dataAddrFieldOffset);
+   firstArrayElementAddress->setIsDataAddrPointer(true);
+   push(firstArrayElementAddress);
+   push(index);
+
+   // stack is now ...,firstArrayElement,index<===
+   genUnary(TR::i2l, isForArrayAccess);
+
+   if (shift)
+      {
+      traceMsg(comp(), "shift > 0 (i.e., is true)\n");
+      loadConstant(TR::iconst, shift);
+      // stack is now ...,aryRef,firstArrayElement,index,shift<===
+      genBinary(TR::lshl);
+      }
+
+   // stack is now ...,firstArrayElement,shift/index<===
+   genBinary(TR::aladd);
+   }
+#endif /* TR_TARGET_64BIT */
 
 // Helper to calculate the index of the array element in a contiguous array
 // Stack: ..., offset for array element index
@@ -2174,8 +2218,41 @@ TR_J9ByteCodeIlGenerator::calculateArrayElementAddress(TR::DataType dataType, bo
       }
    else
       {
-      int32_t arrayHeaderSize = TR::Compiler->om.contiguousArrayHeaderSizeInBytes();
-      calculateElementAddressInContiguousArray(width, arrayHeaderSize);
+#if defined(TR_TARGET_64BIT)
+      static bool disableDataAddrFieldLoad = (feGetEnv("TR_DisableDataAddrFieldLoad") != NULL);
+     /**
+      * Check for the following:
+      *     1. 64 bit?
+      *     2. Internal Pointers enabled?
+      *     3. Number of changes under limit?
+      *     4. Have we imposed a limit (-99 indicates unlimited changes)
+      * if any of the above checks fail we can not use the dataAddr field
+      * in the array header, thus revert to original implementation (spineCHKs)
+      */
+      if (disableDataAddrFieldLoad
+         && comp()->getOption(TR_DisableInternalPointers)
+         && _arrayChanges > comp()->getOptions()->getZZArrayModificationCounter()
+         && comp()->getOptions()->getZZArrayModificationCounter() != -99)
+         {
+         traceMsg(comp(), "\n** Not making any more modifications as _arrayChanges=%d\n", _arrayChanges);
+#endif /* TR_TARGET_64BIT */
+
+         int32_t arrayHeaderSize = TR::Compiler->om.contiguousArrayHeaderSizeInBytes();
+         calculateElementAddressInContiguousArray(width, arrayHeaderSize);
+#if defined(TR_TARGET_64BIT)
+         }
+      else
+         {
+         traceMsg(comp(), "Walker.cpp:calculateArrayElementAddress: creating contiguous-array-view.\n");
+
+         // Stack is now ...,aryRef,index<===
+         calculateElementAddressInContiguousArray(width);
+         // stack is now ...,firstArrayElement+index/shift<===
+         _arrayChanges++;
+
+         traceMsg(comp(), "\n ============================================================\n");
+         }
+#endif /* TR_TARGET_64BIT */
       _stack->top()->setIsInternalPointer(true);
       }
 
@@ -5923,6 +6000,7 @@ TR_J9ByteCodeIlGenerator::loadArrayElement(TR::DataType dataType, TR::ILOpCodes 
       return;
       }
 
+   traceMsg(comp(), "In loadArrayElement\n");
    bool genSpineChecks = comp()->requiresSpineChecks();
 
    _suppressSpineChecks = false;
@@ -5954,6 +6032,7 @@ TR_J9ByteCodeIlGenerator::loadArrayElement(TR::DataType dataType, TR::ILOpCodes 
 
       if (comp()->useCompressedPointers())
          {
+         traceMsg(comp(), "Walker.cpp:loadArrayElement: about to generate compressed refs\n");
          // Returns non-null if the compressedRefs anchor is going to
          // be part of the subtrees
          //
@@ -7102,6 +7181,7 @@ TR_J9ByteCodeIlGenerator::storeInstance(TR::SymbolReference * symRef)
          // returns non-null if the compressedRefs anchor is going to
          // be part of the subtrees (for now, it is a treetop)
          //
+         traceMsg(comp(), "Walker.cpp:storeInstance: about to generate compressed refs\n");
          TR::Node *newValue = genCompressedRefs(storeValue, true, -1);
          if (newValue)
             {
@@ -7428,6 +7508,7 @@ TR_J9ByteCodeIlGenerator::storeAuto(TR::DataType type, int32_t slot, bool isAdju
 void
 TR_J9ByteCodeIlGenerator::storeArrayElement(TR::DataType dataType, TR::ILOpCodes nodeop, bool checks)
    {
+   traceMsg(comp(), "In storeArrayElement\n");
    TR::Node * value = pop();
 
    handlePendingPushSaveSideEffects(value);
@@ -7465,6 +7546,8 @@ TR_J9ByteCodeIlGenerator::storeArrayElement(TR::DataType dataType, TR::ILOpCodes
 
    calculateArrayElementAddress(dataType, true);
 
+   // TODO: The node variable names don't look right. arrayBaseAddress is actually
+   //       the second item on the stack.
    TR::Node * arrayBaseAddress = pop();
    bool usedArrayBaseAddress = false;
    TR::Node * elementAddress = pop();
@@ -7492,6 +7575,7 @@ TR_J9ByteCodeIlGenerator::storeArrayElement(TR::DataType dataType, TR::ILOpCodes
       {
       if (_stack->top()->getOpCode().isSpineCheck())
          {
+         traceMsg(comp(), "Walker: There was a spinecheck!");
          checkNode = pop();
          usedArrayBaseAddress = true;
          }
@@ -7559,6 +7643,7 @@ TR_J9ByteCodeIlGenerator::storeArrayElement(TR::DataType dataType, TR::ILOpCodes
 
    if (genTranslateTT)
       {
+      traceMsg(comp(), "Walker.cpp:storeArrayElement: about to generate compressed refs\n");
       TR::Node *newValue = genCompressedRefs(storeNode, true, -1);
       if (newValue)
          {
