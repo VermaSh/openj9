@@ -9610,8 +9610,10 @@ static TR::Register* inlineIntrinsicIndexOf(TR::Node* node, TR::CodeGenerator* c
 static TR::Register* inlineCompareAndSwapObjectNative(TR::Node* node, TR::CodeGenerator* cg)
    {
    TR::Compilation *comp = cg->comp();
+   TR_J9VMBase *fej9 = comp->fej9();
 
-   TR_ASSERT_FATAL(!TR::Compiler->om.canGenerateArraylets() || node->isUnsafeGetPutCASCallOnNonArray(), "This evaluator does not support arraylets.");
+   // TODO: create codegen api like arrayCopy?
+   TR_ASSERT_FATAL((!TR::Compiler->om.canGenerateArraylets() && !TR::Compiler->om.isOffHeapAllocationEnabled()) || node->isUnsafeGetPutCASCallOnNonArray(), "This evaluator does not support arraylets and off heap.");
 
    cg->recursivelyDecReferenceCount(node->getChild(0)); // The Unsafe
    TR::Node* objectNode   = node->getChild(1);
@@ -9619,37 +9621,30 @@ static TR::Register* inlineCompareAndSwapObjectNative(TR::Node* node, TR::CodeGe
    TR::Node* oldValueNode = node->getChild(3);
    TR::Node* newValueNode = node->getChild(4);
 
-   TR::Register* object              = cg->evaluate(objectNode);
-   TR::Register* offset              = cg->evaluate(offsetNode);
-   TR::Register* oldValue            = cg->evaluate(oldValueNode);
-   TR::Register* newValue            = cg->evaluate(newValueNode);
-   TR::Register* result              = cg->allocateRegister();
-   TR::Register* EAX                 = cg->allocateRegister();
-   TR::Register* tmp                 = cg->allocateRegister();
-   TR::Register* objectSourceAddress = object;
+   TR::Register* object           = cg->evaluate(objectNode);
+   // evaluation of offset is determined by if we are dealing with an array operation or not
+   TR::Register* offset           = NULL;
+   TR::Register* oldValue         = cg->evaluate(oldValueNode);
+   TR::Register* newValue         = cg->evaluate(newValueNode);
+   TR::Register* result           = cg->allocateRegister();
+   TR::Register* EAX              = cg->allocateRegister();
+   TR::Register* tmp              = cg->allocateRegister();
+   TR::Register* firstDataElement = NULL;
 
+   // TODO: see notes in inlineCompareAndSwapNative for teaching the evaluator about dataAddr field
    bool use64BitClasses = comp->target().is64Bit() && !comp->useCompressedPointers();
+
+   TR::MemoryReference *objectFieldMR = NULL;
+      {
+      offset = cg->evaluate(offsetNode);
+      objectFieldMR = generateX86MemoryReference(object, offset, 0, cg);
+      }
 
    if (comp->target().is32Bit())
       {
       // Assume that the offset is positive and not pathologically large (i.e., > 2^31).
       offset = offset->getLowOrder();
       }
-
-   TR::MemoryReference *dataAddrSlotMR = NULL;
-   int displacement = 0;
-#ifdef TR_TARGET_64BIT
-   if (!node->isUnsafeGetPutCASCallOnNonArray() && TR::Compiler->om.isOffHeapAllocationEnabled())
-      {
-      displacement = -TR::Compiler->om.contiguousArrayHeaderSizeInBytes();
-      objectSourceAddress = cg->allocateRegister();
-
-      // Load address of the first data element.
-      dataAddrSlotMR = generateX86MemoryReference(object, comp->fej9()->getOffsetOfContiguousDataAddrField(), cg);
-      generateRegMemInstruction(TR::InstOpCode::LRegMem(), node, objectSourceAddress, dataAddrSlotMR, cg);
-      }
-#endif /* TR_TARGET_64BIT */
-   TR::MemoryReference *objectFieldMR = generateX86MemoryReference(objectSourceAddress, offset, 0, displacement, cg);
 
 #if defined(OMR_GC_CONCURRENT_SCAVENGER)
    switch (TR::Compiler->om.readBarrierType())
@@ -9671,12 +9666,9 @@ static TR::Register* inlineCompareAndSwapObjectNative(TR::Node* node, TR::CodeGe
          begLabel->setStartInternalControlFlow();
          endLabel->setEndInternalControlFlow();
 
-         int dependencyPostCondSize = dataAddrSlotMR ? 2 : 1;
-         TR::RegisterDependencyConditions* deps = generateRegisterDependencyConditions((uint8_t)1, dependencyPostCondSize, cg);
+         TR::RegisterDependencyConditions* deps = generateRegisterDependencyConditions((uint8_t)1, 1, cg);
          deps->addPreCondition(tmp, TR::RealRegister::NoReg, cg);
          deps->addPostCondition(tmp, TR::RealRegister::NoReg, cg);
-         if (dataAddrSlotMR)
-            deps->addPostCondition(objectSourceAddress, TR::RealRegister::NoReg, cg);
 
          generateLabelInstruction(TR::InstOpCode::label, node, begLabel, cg);
 
@@ -9731,8 +9723,8 @@ static TR::Register* inlineCompareAndSwapObjectNative(TR::Node* node, TR::CodeGe
    // a write barrier even if the store never actually happened.
    TR::TreeEvaluator::VMwrtbarWithoutStoreEvaluator(node, objectNode, newValueNode, NULL, cg->generateScratchRegisterManager(), cg);
 
-   if (dataAddrSlotMR)
-      cg->stopUsingRegister(objectSourceAddress);
+   if (firstDataElement)
+      cg->stopUsingRegister(firstDataElement);
 
    cg->stopUsingRegister(tmp);
    cg->stopUsingRegister(EAX);
@@ -9763,11 +9755,11 @@ inlineCompareAndSwapNative(
    TR::Node *oldValueChild = node->getChild(3);
    TR::Node *newValueChild = node->getChild(4);
    TR::Compilation *comp = cg->comp();
-   TR_J9VMBase *fej9 = comp->fej9();
+   TR_J9VMBase *fej9 = (TR_J9VMBase *)(comp->fe());
 
    TR::InstOpCode::Mnemonic op;
 
-   if (TR::Compiler->om.canGenerateArraylets() && !node->isUnsafeGetPutCASCallOnNonArray())
+   if ((TR::Compiler->om.canGenerateArraylets() || TR::Compiler->om.isOffHeapAllocationEnabled()) && !node->isUnsafeGetPutCASCallOnNonArray())
       return false;
 
    static char *disableCASInlining = feGetEnv("TR_DisableCASInlining");
@@ -9832,32 +9824,24 @@ inlineCompareAndSwapNative(
       }
    cg->decReferenceCount(offsetChild);
 
-   TR::MemoryReference *mr = NULL;
+   TR::MemoryReference *mr;
 
-   TR_X86ScratchRegisterManager *scratchRegisterManager = cg->generateScratchRegisterManager();
-   int displacementCorrection = 0;
-   TR::Register *baseAddressReg = objectReg;
-   TR::MemoryReference *dataAddrSlotMR = NULL;
-#ifdef TR_TARGET_64BIT
-   if (TR::Compiler->om.isOffHeapAllocationEnabled() && !node->isUnsafeGetPutCASCallOnNonArray())
-      {
-      // scratchRegisterManager = cg->generateScratchRegisterManager();
-      baseAddressReg = scratchRegisterManager->findOrCreateScratchRegister();
-
-      // load address of the first element
-      dataAddrSlotMR = generateX86MemoryReference(objectReg, fej9->getOffsetOfContiguousDataAddrField(), cg);
-      generateRegMemInstruction(TR::InstOpCode::LRegMem(), node, baseAddressReg, dataAddrSlotMR, cg);
-
-      // Remove array header size from offset
-      displacementCorrection = -TR::Compiler->om.contiguousArrayHeaderSizeInBytes();
-      }
-#endif /* TR_TARGET_64BIT */
+   /* TODO: Check if off heap is enabled
+    * If Off heap is enabled:
+    *    check if object is of type array
+    *      For reference: VMHelpers::objectIsArray(J9VMThread *currentThread, j9object_t object)
+    *      For reference: aarch64/J9TreeEvaluator::genInstanceOfOrCheckCastObjectArrayTest(...)
+    *    Array object:
+    *       load dataAddr field into a reg
+    *       subtract arrayheader size from offsetReg
+    *    else:
+    *       leave everything as it is
+    */
 
    if (offsetReg)
-      mr = generateX86MemoryReference(baseAddressReg, offsetReg, 0, displacementCorrection, cg);
+      mr = generateX86MemoryReference(objectReg, offsetReg, 0, cg);
    else
-      mr = generateX86MemoryReference(baseAddressReg, offset + displacementCorrection, cg);
-
+      mr = generateX86MemoryReference(objectReg, offset, cg);
 
    bool bumpedRefCount = false;
    TR::Node *translatedNode = newValueChild;
@@ -9903,9 +9887,7 @@ inlineCompareAndSwapNative(
 
    if (comp->getOptions()->realTimeGC() && isObject)
       {
-      // sverma: temporarily setting these two equal to test out the fix
-      scratchRegisterManagerForRealTime = scratchRegisterManager;
-      // scratchRegisterManagerForRealTime = cg->generateScratchRegisterManager();
+      scratchRegisterManagerForRealTime = cg->generateScratchRegisterManager();
 
       // If reference is unresolved, need to resolve it right here before the barrier starts
       // Otherwise, we could get stopped during the resolution and that could invalidate any tests we would have performend
@@ -10013,9 +9995,7 @@ inlineCompareAndSwapNative(
       //
       // A branch
       //
-      // TR_X86ScratchRegisterManager *scratchRegisterManager = cg->generateScratchRegisterManager();
-      if (!scratchRegisterManager)
-         scratchRegisterManager = cg->generateScratchRegisterManager();
+      TR_X86ScratchRegisterManager *scratchRegisterManager = cg->generateScratchRegisterManager();
 
       TR::TreeEvaluator::VMwrtbarWithoutStoreEvaluator(
          node,
@@ -10025,11 +10005,6 @@ inlineCompareAndSwapNative(
          scratchRegisterManager,
          cg);
       }
-
-   if (dataAddrSlotMR)
-      scratchRegisterManager->reclaimScratchRegister(baseAddressReg);
-
-   scratchRegisterManager->stopUsingRegisters();
 
    node->setRegister(resultReg);
 
