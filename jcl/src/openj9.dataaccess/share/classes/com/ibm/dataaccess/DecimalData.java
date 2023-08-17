@@ -24,6 +24,7 @@ package com.ibm.dataaccess;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 import com.ibm.dataaccess.ByteArrayMarshaller;
@@ -935,6 +936,102 @@ public final class DecimalData
                     "Decimal overflow - Packed Decimal too large for a int");
         }
         
+        return (int)value;
+    }
+
+    /**
+     * Converts a Packed Decimal value in a byte array into a binary integer. If the digital part of the input Packed
+     * Decimal is not valid then the digital part of the output will not be valid. The sign of the input Packed Decimal
+     * is assumed to be positive unless the sign nibble contains one of the negative sign codes, in which case the
+     * sign of the input Packed Decimal is interpreted as negative.
+     *
+     * Overflow can happen if the Packed Decimal value does not fit into a binary integer. When
+     * <code>checkOverflow</code> is true overflow results in an <code>ArithmeticException</code>, when false a
+     * truncated or invalid result is returned.
+     *
+     * @param packedDecimal
+     *            byte array which contains the Packed Decimal value
+     * @param offset
+     *            offset of the first byte of the Packed Decimal in <code>packedDecimal</code>
+     * @param precision
+     *            number of Packed Decimal digits. Maximum valid precision is 253
+     * @param checkOverflow
+     *            if true an <code>ArithmeticException</code> may be thrown
+     *
+     * @return int the resulting binary integer value
+     *
+     * @throws NullPointerException
+     *             if <code>packedDecimal</code> is null
+     * @throws ArrayIndexOutOfBoundsException
+     *             if an invalid array access occurs
+     * @throws ArithmeticException
+     *             if <code>checkOverflow</code> is true and the result does not fit into an int (overflow)
+     */
+    public static int convertPackedDecimalToInteger(ByteBuffer packedDecimal,
+            int offset, int precision, boolean checkOverflow) {
+       if ((offset + ((precision/ 2) + 1) > packedDecimal.capacity()) || (offset < 0))
+              throw new ArrayIndexOutOfBoundsException("Array access index out of bounds. " +
+                      "convertPackedDecimalToInteger is trying to access packedDecimal[" + offset + "] to packedDecimal[" + (offset + (precision/ 2)) + "], " +
+                      " but valid indices are from 0 to " + (packedDecimal.capacity() - 1) + ".");
+
+       return convertPackedDecimalToInteger_(packedDecimal, offset, precision, checkOverflow);
+    }
+
+    private static int convertPackedDecimalToInteger_(ByteBuffer packedDecimal,
+        int offset, int precision, boolean checkOverflow) {
+        int bytes = CommonData.getPackedByteCount(precision);
+        int end = offset + bytes - 1;
+        long value = 0;// = (packedDecimal[end] & CommonData.INTEGER_MASK) >> 4;
+
+        byte sign = CommonData.getSign((byte) (packedDecimal.get(end) & CommonData.LOWER_NIBBLE_MASK));
+        // byte sign = CommonData.getSign((byte) (packedDecimal[end] & CommonData.LOWER_NIBBLE_MASK));
+
+        // Skip the first byte if the precision is even and the low-order nibble is zero
+        if (precision % 2 == 0 && (packedDecimal.get(offset) & CommonData.LOWER_NIBBLE_MASK) == 0x00)
+        {
+            precision--;
+            offset++;
+        }
+
+        // Skip consecutive zero bytes
+        for (; offset < end && packedDecimal.get(offset) == CommonData.PACKED_ZERO; offset++)
+        {
+            precision -= 2;
+        }
+
+        if (checkOverflow)
+        {
+            // Skip high-order zero if and only if precision is odd
+            if (precision % 2 == 1 && (packedDecimal.get(offset) & CommonData.HIGHER_NIBBLE_MASK) == 0x00)
+            {
+                precision--;
+            }
+
+            // At this point we are guaranteed that the nibble pointed by a non-zero precision value is non-zero
+            if (precision > 10)
+                throw new ArithmeticException(
+                        "Decimal overflow - Packed Decimal too large for an int");
+        }
+
+        // For checkOverflow == true at this point we are guaranteed that precision <= 10. The following loop
+        // will never overflow because the long value can always contain an integer of precision 10.
+
+        for (int pos = offset; pos <= end - 1; ++pos)
+        {
+            value = value * 100 + CommonData.getPackedToBinaryValues(packedDecimal.get(pos));
+        }
+
+        value = value * 10 + ((packedDecimal.get(end) & CommonData.HIGHER_NIBBLE_MASK) >> 4);
+
+        if (sign == CommonData.PACKED_MINUS)
+            value = -1 * value;
+
+        if (checkOverflow && (value > Integer.MAX_VALUE || value < Integer.MIN_VALUE))
+        {
+            throw new ArithmeticException(
+                    "Decimal overflow - Packed Decimal too large for a int");
+        }
+
         return (int)value;
     }
 
