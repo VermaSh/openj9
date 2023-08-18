@@ -1472,7 +1472,7 @@ bool TR_DataAccessAccelerator::generateI2PD(TR::TreeTop* treeTop, TR::Node* call
    }
 
 void TR_DataAccessAccelerator::createPrecisionDiamond(TR::Compilation* comp,
-                                                      TR::TreeTop* treeTop,
+                                                      TR::TreeTop* treeTop, // sverma: what does treeTop contain?
                                                       TR::TreeTop* fastTree,
                                                       TR::TreeTop* slowTree,
                                                       bool isPD2I,
@@ -1508,11 +1508,11 @@ void TR_DataAccessAccelerator::createPrecisionDiamond(TR::Compilation* comp,
    TR::CFG* cfg = comp->getFlowGraph();
 
    // We will be updating the CFG so invalidate the structure
-   cfg->setStructure(0);
+   cfg->setStructure(0); // sverma: what does it mean to invalidate structure?
 
    testBlocks.push_back(treeTop->getEnclosingBlock(false));
    for(uint32_t i = 1; i < numGuards; ++i)
-      {
+      { // sverm: not sure what trees will look like after split
       testBlocks.push_back(testBlocks[i-1]->split(treeTop, cfg, true));
       }
 
