@@ -978,7 +978,9 @@ public final class DecimalData
     }
 
     private static int convertPackedDecimalToInteger_(ByteBuffer packedDecimal,
-        int offset, int precision, boolean checkOverflow) {
+        int offset, int precision, boolean checkOverflow, long bufferAddress,
+        int bufferCapacity, int bufferPosition) {
+
         int bytes = CommonData.getPackedByteCount(precision);
         int end = offset + bytes - 1;
         long value = 0;// = (packedDecimal[end] & CommonData.INTEGER_MASK) >> 4;

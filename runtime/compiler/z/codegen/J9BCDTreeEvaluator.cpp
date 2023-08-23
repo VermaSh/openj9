@@ -2348,6 +2348,10 @@ J9::Z::TreeEvaluator::pdcmpVectorEvaluatorHelper(TR::Node *node, TR::CodeGenerat
    TR::Register* pd2Value = cg->evaluate(pd2Node);
 
    // TODO: should we correct bad sign before comparing them
+   // Hardware instruction treats preferred and alternate sign codes as equivalent
+   // TODO: create test with incorrect signs, we should crash
+   //    behaviour is different than java because we hardware only considers equivalent and alternate signs
+   //    so it throw an exception during sign validation if a random sign letter is passed
    TR::Instruction* cursor = generateVRRhInstruction(cg, TR::InstOpCode::VCP, node, pd1Value, pd2Value, 0);
 
    TR::LabelSymbol* cFlowRegionStart = generateLabelSymbol(cg);
@@ -6239,9 +6243,9 @@ J9::Z::TreeEvaluator::vectorPerformSignOperationHelper(TR::Node *node,
       }
 
    // If signedStatus is true it means signed so use 0xC instead of 0xF
-   constImm4 |= (signedStatus ? 0x0 : 0x2 );
-   constImm4 |= (signValidityCheck ? 0x1 : 0x0);
-   constImm4 |= (digitValidityCheck ? 0x0 : 0x80);
+   constImm4 |= (signedStatus ? 0x0 : 0x2 ); // Positive Sign Code
+   constImm4 |= (signValidityCheck ? 0x1 : 0x0); // Perform sign validation
+   constImm4 |= (digitValidityCheck ? 0x0 : 0x80); // No digit validation
 
    // Current use of TR::pdclean does not want to modifyprecision or set condition code.
    // TODO: We can probably come up with more complex optimization that will collapse modify precision and TR::setsign

@@ -195,6 +195,8 @@ class CommonData {
     	if (digit == 10)
             digit = 0;
     	return (byte) (digit << 4 | (input & CommonData.LOWER_NIBBLE_MASK));
+        // sverma: this adds 1 and we need to check for 10 because 1 needs to added to next element
+        //         but what happens when we have F and adding 1 to it will make it 16??
     }
     /**
      * Byte array of single byte packed decimals. Each packed decimal is the sum

@@ -975,6 +975,7 @@ public final class PackedDecimal {
     }
 
     private static byte signMask(byte a, byte b) {
+        // TODO: use enum instead?
         return (byte) (sign(a) * sign(b) > 0 ? 0xFC : 0xFD);
     }
 
@@ -1447,7 +1448,9 @@ public final class PackedDecimal {
     private static void roundUpPackedDecimal(byte[] packedDecimal, int offset,
             int end, int precision, int roundingDigit, boolean checkOverflow) {
     	
-    	packedDecimal[end] = CommonData.getPackedAddOneSignValues(packedDecimal[end]);
+        // TODO: right now we don't check how close each of the neighbours are, we
+        //       simply add 1
+        packedDecimal[end] = CommonData.getPackedAddOneSignValues(packedDecimal[end]);
         
     	if ((byte) (packedDecimal[end] & CommonData.HIGHER_NIBBLE_MASK) == (byte) 0x00) 
         {        
