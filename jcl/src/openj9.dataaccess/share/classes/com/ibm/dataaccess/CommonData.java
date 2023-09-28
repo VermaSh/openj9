@@ -58,6 +58,13 @@ class CommonData {
     protected static final byte EXTERNAL_EMBEDDED_SIGN_PLUS_ALTERNATE_E = (byte) 0xE0; 
     protected static final byte EXTERNAL_EMBEDDED_SIGN_PLUS_ALTERNATE_F = (byte) 0xF0; 
     protected static final byte EXTERNAL_EMBEDDED_SIGN_MINUS_ALTERNATE_B = (byte) 0xB0; 
+
+    protected static enum ExternalDecimalSignLocation {
+        EMBEDDED_TRAILING,
+        EMBEDDED_LEADING,
+        SEPARATE_TRAILING,
+        SEPARATE_LEADING
+    };
         
     protected final static byte PACKED_INVALID_DIGIT = (byte) (0xff);
     
