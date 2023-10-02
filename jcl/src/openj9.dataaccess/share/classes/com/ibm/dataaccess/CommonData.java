@@ -33,7 +33,7 @@ import java.util.Arrays;
  * @version $Revision$ on $Date$ 
  */
 
-class CommonData {
+public class CommonData {
 
 	public final static int HIGHER_NIBBLE_MASK = 0xF0;
     public final static int LOWER_NIBBLE_MASK = 0x0F;
@@ -59,7 +59,7 @@ class CommonData {
     protected static final byte EXTERNAL_EMBEDDED_SIGN_PLUS_ALTERNATE_F = (byte) 0xF0; 
     protected static final byte EXTERNAL_EMBEDDED_SIGN_MINUS_ALTERNATE_B = (byte) 0xB0; 
 
-    protected static enum ExternalDecimalSignLocation {
+    public static enum ExternalDecimalSignLocation {
         EMBEDDED_TRAILING,
         EMBEDDED_LEADING,
         SEPARATE_TRAILING,
@@ -93,6 +93,20 @@ class CommonData {
             return precision;
         case DecimalData.EBCDIC_SIGN_SEPARATE_TRAILING:
         case DecimalData.EBCDIC_SIGN_SEPARATE_LEADING:
+            return precision+1;
+        default:
+            throw new IllegalArgumentException("illegal decimalType.");
+        }
+    }
+
+    public static int getExternalByteCounts(int precision, ExternalDecimalSignLocation signLocation) {
+        switch (signLocation)
+        {
+        case EMBEDDED_TRAILING:
+        case EMBEDDED_LEADING:
+            return precision;
+        case SEPARATE_TRAILING:
+        case SEPARATE_LEADING:
             return precision+1;
         default:
             throw new IllegalArgumentException("illegal decimalType.");
