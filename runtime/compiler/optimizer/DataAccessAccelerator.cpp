@@ -1956,6 +1956,8 @@ TR_DataAccessAccelerator::generatePD2IConstantParameter(TR::TreeTop *treeTop, TR
          treeTop->join(nextTT);
          }
 
+         printTrees(comp(), treeTop, treeTop->getNextTreeTop(), "data access accelerator - pd2i/pd2l inlining");
+
       return true;
       }
    return false;
@@ -2058,6 +2060,7 @@ TR_DataAccessAccelerator::generatePD2IVariableParameter(TR::TreeTop* treeTop, TR
 
 bool TR_DataAccessAccelerator::generatePD2I(TR::TreeTop* treeTop, TR::Node* callNode, bool isPD2i, bool isByteBuffer)
    {
+   traceMsg(comp(), "DataAccessAccelerator: in generatePD2I with node %p : \n", callNode);
    // Check if the current call node is the slow part of a previous variable precision DAA optimization
    if (callNode->isDAAVariableSlowCall())
       {

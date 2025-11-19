@@ -255,6 +255,26 @@ class TR_DataAccessAccelerator : public TR::Optimization
          }
       return status;
       }
+
+   void printTrees(TR::Compilation *comp, TR::TreeTop *firstTree, TR::TreeTop *stopTree, const char *message)
+      {
+      // TODO: This should be in the debug DLL
+      if (firstTree == stopTree)
+         {
+         traceMsg(comp, "   ---- %s: none ------------------\n", message);
+         }
+      else
+         {
+         traceMsg(comp, "   /--- %s ------------------------", message);
+         for (TR::TreeTop *tt = firstTree; tt && tt != stopTree; tt = tt->getNextTreeTop())
+            {
+            traceMsg(comp, "\n");
+            comp->getDebug()->printWithFixedPrefix(comp->getOutFile(), tt->getNode(), 1, true, true, "      ");
+            }
+         traceMsg(comp, "\n");
+         }
+      }
    };
+
 
 #endif
