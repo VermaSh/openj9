@@ -2217,6 +2217,151 @@ bool TR_DataAccessAccelerator::genArithmeticIntrinsic(TR::TreeTop* treeTop, TR::
    return false;
    }
 
+bool TR_DataAccessAccelerator::genArithmeticIntrinsic(TR::TreeTop* treeTop, TR::Node* callNode, TR::ILOpCodes opCode)
+   {
+   if (!isChildConst(callNode, 2) || !isChildConst(callNode, 5) ||
+           !isChildConst(callNode, 8) || !isChildConst(callNode, 9))
+      {
+      return printInliningStatus(false, callNode, "Child (2|5|8|9) is not constant");
+      }
+
+   TR_ASSERT(callNode->getNumChildren() == 10, "Expecting BCD arithmetics call with 10 children.");
+
+   TR::Node* resultNode = callNode->getChild(0);
+   TR::Node* resOffsetNode = callNode->getChild(1);
+   TR::Node* resPrecNode = callNode->getChild(2);
+   TR::Node* input1Node = callNode->getChild(3);
+   TR::Node* offset1Node = callNode->getChild(4);
+   TR::Node* prec1Node = callNode->getChild(5);
+   TR::Node* input2Node = callNode->getChild(6);
+   TR::Node* offset2Node = callNode->getChild(7);
+   TR::Node* prec2Node = callNode->getChild(8);
+   TR::Node* overflowNode = callNode->getChild(9);
+
+   int precision1      = prec1Node->getInt();
+   int precision2      = prec2Node->getInt();
+   int precisionResult = resPrecNode->getInt();
+   int isCheckOverflow = overflowNode->getInt();
+
+   if (precision1 < 1 || precision1 > 15 ||
+           precision2 < 1 || precision2> 15 ||
+           precisionResult < 1 || precisionResult > 15)
+      {
+      return printInliningStatus(false, callNode, "Invalid precisions. Valid precisions are in range [1, 15]");
+      }
+
+   if (performTransformation(comp(), "O^O TR_DataAccessAccelerator: genArithmetics call: %p inlined, with opcode:%d \n", callNode, opCode))
+      {
+      //create loading
+      // loading The first operand
+      TR::Node * arrayAddressNodeA = constructAddressNode(callNode, input1Node, offset1Node);
+      TR::SymbolReference * symRef1 = comp()->getSymRefTab()->findOrCreateArrayShadowSymbolRef(TR::PackedDecimal, arrayAddressNodeA, 8, fe());
+      symRef1->setOffset(0);
+
+      TR::Node * pdloadA = TR::Node::create(TR::pdloadi, 1, arrayAddressNodeA);
+      pdloadA->setSymbolReference(symRef1);
+      pdloadA->setDecimalPrecision(precision1);
+
+      //load the second operand
+      TR::Node * arrayAddressNodeB = constructAddressNode(callNode, input2Node, offset2Node);
+      TR::SymbolReference * symRef2 = comp()->getSymRefTab()->findOrCreateArrayShadowSymbolRef(TR::PackedDecimal, arrayAddressNodeB, 8, fe());
+      symRef2->setOffset(0);
+
+      TR::Node * pdloadB = TR::Node::create(TR::pdloadi, 1, arrayAddressNodeB);
+      pdloadB->setSymbolReference(symRef2);
+      pdloadB->setDecimalPrecision(precision2);
+
+      // create actual arithmetic operation.
+      TR::Node * operationNode = TR::Node::create(opCode, 2, pdloadA, pdloadB);
+
+      switch(opCode)
+         {
+         case TR::pdadd:
+         case TR::pdsub:
+            operationNode->setDecimalPrecision(((precision1 > precision2) ? precision1 : precision2) + 1);
+            break;
+         case TR::pdmul:
+            operationNode->setDecimalPrecision(precision1 + precision2); //TODO: check +1. +1 because pdshlOverflow will do the overflow check
+            break;
+         case TR::pddiv:
+            operationNode->setDecimalPrecision(precision1);
+            break;
+         case TR::pdrem:
+            operationNode->setDecimalPrecision((precision1 < precision2) ? precision1 : precision2);
+            break;
+         default:
+            TR_ASSERT(0, "Unsupported DAA arithmetics opCode");
+            break;
+         }
+
+      /*
+       *  Resulting tree
+       *
+       * BCDCHK
+       *    pdshlOverflow
+       *        operationNode
+       *             pdLoadA
+       *             pdLoadB
+       *        iconst 0
+       *    arrayAddressNode
+       *    call-param-1
+       *    ...
+       *    call-param-9
+       *
+       * pdstorei
+       *    pdStoreAddressNode
+       *    => pdshlOverflow
+       *
+       * Create separate address nodes for BCDCHK and pdstorei. See generateI2PD() for an explanation to this.
+      */
+      TR::Node* outOfLineCopyBackAddr  = constructAddressNode(callNode, resultNode, resOffsetNode);
+      TR::Node* pdStoreAddressNode     = constructAddressNode(callNode, resultNode, resOffsetNode);
+
+      TR::ILOpCodes op = comp()->il.opCodeForIndirectStore(TR::PackedDecimal);
+      TR::SymbolReference * symRefPdstore = comp()->getSymRefTab()->findOrCreateArrayShadowSymbolRef(TR::PackedDecimal, outOfLineCopyBackAddr, 8, fe());
+      TR::Symbol * symStore =  TR::Symbol::createShadow(comp()->trHeapMemory(), TR::PackedDecimal, TR::DataType::getSizeFromBCDPrecision(TR::PackedDecimal, resPrecNode->getInt()));
+      symStore->setArrayShadowSymbol();
+      symRefPdstore->setSymbol(symStore);
+
+      TR::Node * pdshlNode = TR::Node::create(TR::pdshlOverflow, 2, operationNode,
+                                              TR::Node::create(callNode, TR::iconst, 0, 0));
+      pdshlNode->setDecimalPrecision(resPrecNode->getInt());
+      TR::Node * pdstore = TR::Node::create(op, 2, pdStoreAddressNode, pdshlNode);
+
+      TR::SymbolReference* bcdChkSymRef = callNode->getSymbolReference();
+      TR::Node * bcdchk = TR::Node::createWithSymRef(TR::BCDCHK, 12, 12,
+                                                     pdshlNode, outOfLineCopyBackAddr,
+                                                     callNode->getChild(0), callNode->getChild(1),
+                                                     callNode->getChild(2), callNode->getChild(3),
+                                                     callNode->getChild(4), callNode->getChild(5),
+                                                     callNode->getChild(6), callNode->getChild(7),
+                                                     callNode->getChild(8), callNode->getChild(9),
+                                                     bcdChkSymRef);
+
+      // Set inlined site index to make sure AOT TR_RelocationRecordConstantPool::computeNewConstantPool() API can
+      // correctly compute a new CP to relocate DAA OOL calls.
+      bcdchk->setInlinedSiteIndex(callNode->getInlinedSiteIndex());
+
+      pdstore->setSymbolReference(symRefPdstore);
+      pdstore->setDecimalPrecision(resPrecNode->getInt());
+
+      TR::TreeTop * ttPdstore = TR::TreeTop::create(comp(), pdstore);
+
+      // Join treetops:
+      TR::TreeTop * nextTT = treeTop->getNextTreeTop();
+      TR::TreeTop * prevTT = treeTop->getPrevTreeTop();
+      treeTop->setNode(bcdchk);
+      prevTT->join(treeTop);
+      treeTop->join(ttPdstore);
+      ttPdstore->join(nextTT);
+
+      callNode->recursivelyDecReferenceCount();
+
+      return printInliningStatus(true, callNode);
+      }
+   return false;
+   }
+
 bool TR_DataAccessAccelerator::genShiftRightIntrinsic(TR::TreeTop *treeTop, TR::Node *callNode)
    {
    TR::Node *dstNode = callNode->getChild(0);
