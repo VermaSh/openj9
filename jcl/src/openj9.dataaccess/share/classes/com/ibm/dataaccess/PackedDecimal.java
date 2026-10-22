@@ -42,26 +42,6 @@ public final class PackedDecimal {
 		super();
 	}
 
-	private static final ThreadLocal<PackedDecimalOperand> op1_threadLocal = new ThreadLocal<PackedDecimalOperand>() {
-		protected PackedDecimalOperand initialValue()
-		{
-		return new PackedDecimalOperand();
-		}
-	};
-
-	private static final ThreadLocal<PackedDecimalOperand> op2_threadLocal = new ThreadLocal<PackedDecimalOperand>() {
-		protected PackedDecimalOperand initialValue()
-		{
-		return new PackedDecimalOperand();
-		}
-	};
-
-	private static final ThreadLocal<PackedDecimalOperand> sum_threadLocal = new ThreadLocal<PackedDecimalOperand>() {
-		protected PackedDecimalOperand initialValue()
-		{
-		return new PackedDecimalOperand();
-		}
-	};
 
 	/**
 	 * Checks the validity of a Packed Decimal, return code indicating the status of the Packed Decimal.
@@ -197,10 +177,9 @@ public final class PackedDecimal {
 		return checkPackedDecimal(byteArray, offset, precision, false, false);
 	}
 
-	private static void copyRemainingDigits(PackedDecimalOperand op1,
-			PackedDecimalOperand op2, boolean checkOverflow)
+	private static void copyRemainingDigits(PackedDecimalOperand sum,
+			PackedDecimalOperand op1, boolean checkOverflow)
 			throws ArithmeticException {
-		PackedDecimalOperand sum = sum_threadLocal.get();
 
 		int bytes;
 		// copy any high order digits left in larger value to result
@@ -302,14 +281,16 @@ public final class PackedDecimal {
 			int resultPrecision, byte[] op1Decimal, int op1Offset,
 			int op1Precision, byte[] op2Decimal, int op2Offset,
 			int op2Precision, boolean checkOverflow) throws ArithmeticException {
+		PackedDecimalOperand sum = new PackedDecimalOperand();
+		PackedDecimalOperand op1 = new PackedDecimalOperand();
+		PackedDecimalOperand op2 = new PackedDecimalOperand();
 		// capture result type information
-		sum_threadLocal.get().setSumOperand(result, resultOffset,
-				resultPrecision);
+		sum.setSumOperand(result, resultOffset, resultPrecision);
 		// ignore leading zeros in operand values
-		op1_threadLocal.get().setOperand(op1Decimal, op1Offset, op1Precision);
-		op2_threadLocal.get().setOperand(op2Decimal, op2Offset, op2Precision);
+		op1.setOperand(op1Decimal, op1Offset, op1Precision);
+		op2.setOperand(op2Decimal, op2Offset, op2Precision);
 		// add values
-		computeValue(checkOverflow);
+		computeValue(sum, op1, op2, checkOverflow);
 	}
 
 	/**
@@ -372,11 +353,9 @@ public final class PackedDecimal {
 			int resultPrecision, byte[] op1Decimal, int op1Offset,
 			int op1Precision, byte[] op2Decimal, int op2Offset,
 			int op2Precision, boolean checkOverflow) throws ArithmeticException {
-
-		PackedDecimalOperand sum = sum_threadLocal.get();
-		PackedDecimalOperand op1 = op1_threadLocal.get();
-		PackedDecimalOperand op2 = op2_threadLocal.get();
-
+		PackedDecimalOperand sum = new PackedDecimalOperand();
+		PackedDecimalOperand op1 = new PackedDecimalOperand();
+		PackedDecimalOperand op2 = new PackedDecimalOperand();
 		// capture result type information
 		sum.setSumOperand(result, resultOffset, resultPrecision);
 		// ignore leading zeros in operand values
@@ -390,7 +369,7 @@ public final class PackedDecimal {
 			op2.sign = (op2.sign & CommonData.HIGHER_NIBBLE_MASK)
 					| CommonData.PACKED_PLUS;
 		// add values
-		computeValue(checkOverflow);
+		computeValue(sum, op1, op2, checkOverflow);
 	}
 
 	/**
@@ -414,162 +393,179 @@ public final class PackedDecimal {
 		byteArray[offset + byteLen - 1] = CommonData.PACKED_PLUS;
 	}
 
-	private static void computeSum(PackedDecimalOperand op1,
-			PackedDecimalOperand op2, boolean checkOverflow)
+	private static void computeSum(PackedDecimalOperand sum,
+			PackedDecimalOperand op1, PackedDecimalOperand op2,
+			boolean checkOverflow)
 			throws ArithmeticException {
 
-		PackedDecimalOperand sum = sum_threadLocal.get();
+		// Keep the loop state in locals so it can live in registers instead of
+		// being read and written through the operand objects on every iteration.
+		final byte[] sumArray = sum.byteArray;
+		final byte[] op1Array = op1.byteArray;
+		final byte[] op2Array = op2.byteArray;
+		final int sumOffset = sum.offset;
+		final int op1Offset = op1.offset;
+		final int op2Offset = op2.offset;
+		int sumCurrent = sum.currentOffset;
+		int op1Current = op1.currentOffset;
+		int op2Current = op2.currentOffset;
 
 		boolean carry;// add op2 sign digit to op1 sign digit
-		sum.indexValue = ((op1.signDigit + op2.signDigit) << 1) & 0x3FF;
-		sum.byteValue = CommonData.getPackedSumValues(sum.indexValue);
-		carry = sum.byteValue < op1.signDigit;
-		sum.byteArray[sum.signOffset] = (byte) (sum.byteValue | (op1.sign & CommonData.LOWER_NIBBLE_MASK));
+		int sumIndex = ((op1.signDigit + op2.signDigit) << 1) & 0x3FF;
+		int sumByte = CommonData.getPackedSumValues(sumIndex);
+		carry = sumByte < op1.signDigit;
+		sumArray[sum.signOffset] = (byte) (sumByte | (op1.sign & CommonData.LOWER_NIBBLE_MASK));
 
 		// add op2 digits to op1 digits
-		for (; op2.currentOffset >= op2.offset
-				&& sum.currentOffset >= sum.offset; op2.currentOffset -= 1, op1.currentOffset -= 1, sum.currentOffset -= 1) {
-			if (checkOverflow && sum.currentOffset < sum.offset) {
+		for (; op2Current >= op2Offset
+				&& sumCurrent >= sumOffset; op2Current -= 1, op1Current -= 1, sumCurrent -= 1) {
+			if (checkOverflow && sumCurrent < sumOffset) {
 				throw new ArithmeticException(
 						"Decimal overflow in addPackedDecimal.");
 			}
 			;
-			op1.byteValue = op1.byteArray[op1.currentOffset]
-					& CommonData.INTEGER_MASK;
-			op2.byteValue = op2.byteArray[op2.currentOffset]
-					& CommonData.INTEGER_MASK;
-			op1.indexValue = op1.byteValue
-					+ (op1.byteValue & CommonData.HIGHER_NIBBLE_MASK);
-			op2.indexValue = op2.byteValue
-					+ (op2.byteValue & CommonData.HIGHER_NIBBLE_MASK);
-			sum.indexValue = op1.indexValue + op2.indexValue;
+			int op1Byte = op1Array[op1Current] & CommonData.INTEGER_MASK;
+			int op2Byte = op2Array[op2Current] & CommonData.INTEGER_MASK;
+			int op1Index = op1Byte + (op1Byte & CommonData.HIGHER_NIBBLE_MASK);
+			int op2Index = op2Byte + (op2Byte & CommonData.HIGHER_NIBBLE_MASK);
+			sumIndex = op1Index + op2Index;
 			if (carry)
-				sum.byteValue = CommonData
-						.getPackedSumPlusOneValues(sum.indexValue);
+				sumByte = CommonData.getPackedSumPlusOneValues(sumIndex);
 			else
-				sum.byteValue = CommonData.getPackedSumValues(sum.indexValue);
-			carry = (sum.byteValue & CommonData.INTEGER_MASK) < ((op1.byteValue & CommonData.INTEGER_MASK) + (op2.byteValue & CommonData.INTEGER_MASK));
-			sum.byteArray[sum.currentOffset] = (byte) (sum.byteValue);
+				sumByte = CommonData.getPackedSumValues(sumIndex);
+			carry = (sumByte & CommonData.INTEGER_MASK) < ((op1Byte & CommonData.INTEGER_MASK) + (op2Byte & CommonData.INTEGER_MASK));
+			sumArray[sumCurrent] = (byte) (sumByte);
 		}
 		// if carry, add one to remaining high order digits from op1
-		for (; carry && op1.currentOffset >= op1.offset
-				&& sum.currentOffset >= sum.offset; op1.currentOffset -= 1, sum.currentOffset -= 1) {
-			if (checkOverflow && sum.currentOffset < sum.offset) {
+		for (; carry && op1Current >= op1Offset
+				&& sumCurrent >= sumOffset; op1Current -= 1, sumCurrent -= 1) {
+			if (checkOverflow && sumCurrent < sumOffset) {
 				throw new ArithmeticException(
 						"Decimal overflow in addPackedDecimal");
 			}
-			sum.byteValue = CommonData
-					.getPackedAddOneValues(op1.byteArray[op1.currentOffset])
+			sumByte = CommonData
+					.getPackedAddOneValues(op1Array[op1Current])
 					& CommonData.INTEGER_MASK;
-			carry = (sum.byteValue == 0x00);
-			sum.byteArray[sum.currentOffset] = (byte) (sum.byteValue);
+			carry = (sumByte == 0x00);
+			sumArray[sumCurrent] = (byte) (sumByte);
 		}
-		if (sum.currentOffset < sum.offset) // reached the end
+		if (sumCurrent < sumOffset) // reached the end
 		{
 			if ((carry && checkOverflow)
-					|| (checkOverflow && op1.currentOffset >= op1.offset))
+					|| (checkOverflow && op1Current >= op1Offset))
 				throw new ArithmeticException(
 						"Decimal overflow in addPackedDecimal");
 			else if (sum.precision % 2 == 0) {
-				if ((byte) (sum.byteArray[sum.offset] & CommonData.HIGHER_NIBBLE_MASK) > (byte) 0x00
+				if ((byte) (sumArray[sumOffset] & CommonData.HIGHER_NIBBLE_MASK) > (byte) 0x00
 						&& checkOverflow)
 					throw new ArithmeticException(
 							"Decimal overflow in addPackedDecimal");
-				sum.byteArray[sum.offset] &= CommonData.LOWER_NIBBLE_MASK;
+				sumArray[sumOffset] &= CommonData.LOWER_NIBBLE_MASK;
 			}
 			return;
 		}
 		// if still carry, add high order one to sum
 		if (carry) { // carry
-			sum.byteArray[sum.currentOffset] = 1;
-			sum.currentOffset -= 1;
+			sumArray[sumCurrent] = 1;
+			sumCurrent -= 1;
 		}
+		// copyRemainingDigits reads the current offsets from the operands
+		sum.currentOffset = sumCurrent;
+		op1.currentOffset = op1Current;
 		// copy any remaining digits
-		copyRemainingDigits(op1, op2, checkOverflow);
+		copyRemainingDigits(sum, op1, checkOverflow);
 	}
 
-	private static void computeDifference(PackedDecimalOperand op1,
-			PackedDecimalOperand op2, boolean checkOverflow)
+	private static void computeDifference(PackedDecimalOperand sum,
+			PackedDecimalOperand op1, PackedDecimalOperand op2,
+			boolean checkOverflow)
 			throws ArithmeticException {
 
-		PackedDecimalOperand sum = sum_threadLocal.get();
+		// Keep the loop state in locals so it can live in registers instead of
+		// being read and written through the operand objects on every iteration.
+		final byte[] sumArray = sum.byteArray;
+		final byte[] op1Array = op1.byteArray;
+		final byte[] op2Array = op2.byteArray;
+		final int sumOffset = sum.offset;
+		final int op1Offset = op1.offset;
+		final int op2Offset = op2.offset;
+		int sumCurrent = sum.currentOffset;
+		int op1Current = op1.signOffset - 1;
+		int op2Current = op2.signOffset - 1;
 
 		boolean borrow;
 		// compute difference from sign byte
 		borrow = op1.signDigit < op2.signDigit;
 
-		sum.byteValue = Math.abs((op1.signDigit >> 4) - (op2.signDigit >> 4)
+		int sumByte = Math.abs((op1.signDigit >> 4) - (op2.signDigit >> 4)
 				+ 10) % 10;
-		sum.byteArray[sum.signOffset] = (byte) ((sum.byteValue << 4) | (op1.sign & CommonData.LOWER_NIBBLE_MASK));
+		sumArray[sum.signOffset] = (byte) ((sumByte << 4) | (op1.sign & CommonData.LOWER_NIBBLE_MASK));
 
 		// compute op1 digit values - op2 digit values ;
-		for (op2.currentOffset = op2.signOffset - 1, op1.currentOffset = op1.signOffset - 1; op2.currentOffset >= op2.offset
-				&& sum.currentOffset >= sum.offset; op2.currentOffset -= 1, op1.currentOffset -= 1, sum.currentOffset -= 1) {
-			if (checkOverflow && sum.currentOffset < sum.offset) {
+		for (; op2Current >= op2Offset
+				&& sumCurrent >= sumOffset; op2Current -= 1, op1Current -= 1, sumCurrent -= 1) {
+			if (checkOverflow && sumCurrent < sumOffset) {
 				throw new ArithmeticException(
 						"Decimal overflow in subtractPackedDecimal");
 			}
 
-			op1.byteValue = op1.byteArray[op1.currentOffset]
-					& CommonData.INTEGER_MASK;
-			op2.byteValue = op2.byteArray[op2.currentOffset]
-					& CommonData.INTEGER_MASK;
-			op1.indexValue = op1.byteValue
-					+ (op1.byteValue & CommonData.HIGHER_NIBBLE_MASK);
-			op2.indexValue = op2.byteValue
-					+ (op2.byteValue & CommonData.HIGHER_NIBBLE_MASK);
-			sum.indexValue = (op1.indexValue - op2.indexValue) & 0x3FF;
+			int op1Byte = op1Array[op1Current] & CommonData.INTEGER_MASK;
+			int op2Byte = op2Array[op2Current] & CommonData.INTEGER_MASK;
+			int op1Index = op1Byte + (op1Byte & CommonData.HIGHER_NIBBLE_MASK);
+			int op2Index = op2Byte + (op2Byte & CommonData.HIGHER_NIBBLE_MASK);
+			int sumIndex = (op1Index - op2Index) & 0x3FF;
 			if (borrow)
-				sum.byteValue = CommonData
-						.getPackedDifferenceMinusOneValues(sum.indexValue);
+				sumByte = CommonData
+						.getPackedDifferenceMinusOneValues(sumIndex);
 			else
-				sum.byteValue = CommonData
-						.getPackedDifferenceValues(sum.indexValue);
-			borrow = (sum.byteValue & CommonData.INTEGER_MASK) > ((op1.byteValue & CommonData.INTEGER_MASK) - (op2.byteValue & CommonData.INTEGER_MASK));
-			if (sum.currentOffset >= sum.offset)
-				sum.byteArray[sum.currentOffset] = (byte) (sum.byteValue);
+				sumByte = CommonData
+						.getPackedDifferenceValues(sumIndex);
+			borrow = (sumByte & CommonData.INTEGER_MASK) > ((op1Byte & CommonData.INTEGER_MASK) - (op2Byte & CommonData.INTEGER_MASK));
+			if (sumCurrent >= sumOffset)
+				sumArray[sumCurrent] = (byte) (sumByte);
 		}
 		// if borrow, subtract one from remaining high order digits
-		for (; borrow && op1.currentOffset >= op1.offset
-				&& sum.currentOffset >= sum.offset; op1.currentOffset -= 1, sum.currentOffset -= 1) {
-			if (checkOverflow && sum.currentOffset < sum.offset) {
+		for (; borrow && op1Current >= op1Offset
+				&& sumCurrent >= sumOffset; op1Current -= 1, sumCurrent -= 1) {
+			if (checkOverflow && sumCurrent < sumOffset) {
 				throw new ArithmeticException(
 						"Decimal overflow in subtractPackedDecimal");
 			}
-			sum.byteValue = CommonData
-					.getPackedBorrowOneValues(op1.byteArray[op1.currentOffset])
+			sumByte = CommonData
+					.getPackedBorrowOneValues(op1Array[op1Current])
 					& CommonData.INTEGER_MASK;
-			borrow = (sum.byteValue == 0x99);
-			if (sum.currentOffset >= sum.offset)
-				sum.byteArray[sum.currentOffset] = (byte) (sum.byteValue);
+			borrow = (sumByte == 0x99);
+			if (sumCurrent >= sumOffset)
+				sumArray[sumCurrent] = (byte) (sumByte);
 		}
 
-		copyRemainingDigits(op1, op2, checkOverflow);
+		// copyRemainingDigits reads the current offsets from the operands
+		sum.currentOffset = sumCurrent;
+		op1.currentOffset = op1Current;
+		copyRemainingDigits(sum, op1, checkOverflow);
 	}
 
-	private static void computeValue(boolean checkOverflow)
+	private static void computeValue(PackedDecimalOperand sum,
+			PackedDecimalOperand op1, PackedDecimalOperand op2,
+			boolean checkOverflow)
 			throws ArithmeticException {
-
-		PackedDecimalOperand sum = sum_threadLocal.get();
-		PackedDecimalOperand op1 = op1_threadLocal.get();
-		PackedDecimalOperand op2 = op2_threadLocal.get();
 
 		if ((op1.sign & CommonData.LOWER_NIBBLE_MASK) == (op2.sign & CommonData.LOWER_NIBBLE_MASK)) {
 			// signs are same, compute sum of values
 			// add less bytes to more bytes
 			if (op1.bytes < op2.bytes)
-				computeSum(op2, op1, checkOverflow);
+				computeSum(sum, op2, op1, checkOverflow);
 			else
-				computeSum(op1, op2, checkOverflow);
+				computeSum(sum, op1, op2, checkOverflow);
 		} else { // signs are different, compute difference of values
 				 // subtract smaller value from larger value so we will always
 				 // have one to borrow
 			if (op1.bytes < op2.bytes)
-				computeDifference(op2, op1, checkOverflow); // op2 has more
-															// non-zero bytes
+				computeDifference(sum, op2, op1, checkOverflow); // op2 has more
+																 // non-zero bytes
 			else if (op1.bytes > op2.bytes)
-				computeDifference(op1, op2, checkOverflow); // op2 has more
-															// non-zero bytes
+				computeDifference(sum, op1, op2, checkOverflow); // op1 has more
+																 // non-zero bytes
 			else {
 				// compare values to find which is larger.
 				// adjust offsets at same time - difference between equal bytes
@@ -592,9 +588,9 @@ public final class PackedDecimal {
 					}
 				}
 				if ((op1.byteValue & CommonData.INTEGER_MASK) > (op2.byteValue & CommonData.INTEGER_MASK))
-					computeDifference(op1, op2, checkOverflow);
+					computeDifference(sum, op1, op2, checkOverflow);
 				else
-					computeDifference(op2, op1, checkOverflow);
+					computeDifference(sum, op2, op1, checkOverflow);
 			}
 		}
 	}
