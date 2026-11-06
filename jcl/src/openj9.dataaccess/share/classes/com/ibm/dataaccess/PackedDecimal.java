@@ -354,6 +354,7 @@ public final class PackedDecimal {
 			int op1Precision, byte[] op2Decimal, int op2Offset,
 			int op2Precision, boolean checkOverflow) throws ArithmeticException {
 		PackedDecimalOperand sum = new PackedDecimalOperand();
+		// 
 		PackedDecimalOperand op1 = new PackedDecimalOperand();
 		PackedDecimalOperand op2 = new PackedDecimalOperand();
 		// capture result type information
@@ -370,6 +371,17 @@ public final class PackedDecimal {
 					| CommonData.PACKED_PLUS;
 		// add values
 		computeValue(sum, op1, op2, checkOverflow);
+	}
+
+	private static int getFirstNonzeroDigitOffset(byte[] byteArray, int offset, int precision) {
+		int bytes = CommonData.getPackedByteCount(precision);
+		int signOffset = offset + bytes - 1;
+		int currentOffset = signOffset - 1;
+
+		for (; byteArray[offset] == CommonData.PACKED_ZERO && offset < signOffset; offset++);
+
+		bytes = signOffset - offset + 1;
+		return bytes;
 	}
 
 	/**
@@ -404,10 +416,10 @@ public final class PackedDecimal {
 		final byte[] op1Array = op1.byteArray;
 		final byte[] op2Array = op2.byteArray;
 		final int sumOffset = sum.offset;
-		final int op1Offset = op1.offset;
+		final int op1Offset = op1.offset; // offset passed in by the user, leftmost relevant byte index
 		final int op2Offset = op2.offset;
 		int sumCurrent = sum.currentOffset;
-		int op1Current = op1.currentOffset;
+		int op1Current = op1.currentOffset; // current index, rightmost relevant byte index
 		int op2Current = op2.currentOffset;
 
 		boolean carry;// add op2 sign digit to op1 sign digit
@@ -469,11 +481,17 @@ public final class PackedDecimal {
 			sumArray[sumCurrent] = 1;
 			sumCurrent -= 1;
 		}
+
+		// There is some assumption about which op to copy remaining digits from. It is assumed that op1 has more digits than op2, so copy from op1.
 		// copyRemainingDigits reads the current offsets from the operands
 		sum.currentOffset = sumCurrent;
 		op1.currentOffset = op1Current;
 		// copy any remaining digits
 		copyRemainingDigits(sum, op1, checkOverflow);
+
+		// Write back
+		// currentOffset: sum and op1
+		// result: sum.byteArray
 	}
 
 	private static void computeDifference(PackedDecimalOperand sum,
@@ -1988,19 +2006,19 @@ public final class PackedDecimal {
 			super();
 		}
 
-		private static final byte PACKED_ZERO = 0x00;
+		private static final byte PACKED_ZERO = 0x00; // only used in this class. can be replaced with CommonData.PACKED_ZERO
 
 		byte[] byteArray;
 		int offset;
 		int precision;
-		int bytes;
+		int bytes; // only used in compute value,can be replaced with CommonData.getPackedByteCount(precision)
 		int signOffset;
 		int currentOffset;
-		int signByteValue;
-		int sign;
-		int signDigit;
-		int byteValue;
-		int indexValue;
+		int signByteValue; // not needed, byteArray[signOffset]
+		int sign; // we can derive this when needed
+		int signDigit; // not needed, byteArray[signOffset] & CommonData.HIGHER_NIBBLE_MASK
+		int byteValue; // being used as a temporary variable to hold the value of the current byte being processed
+		int indexValue; // not used anywhere
 
 		/**
 		 * Sets up the attributes of a Packed Decimal operand. Truncates leading zeros. Captures the sign value.
