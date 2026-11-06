@@ -178,8 +178,7 @@ public final class PackedDecimal {
 	}
 
 	private static void copyRemainingDigits(PackedDecimalOperand sum,
-			PackedDecimalOperand op1, PackedDecimalOperand op2,
-			boolean checkOverflow)
+			PackedDecimalOperand op1, boolean checkOverflow)
 			throws ArithmeticException {
 
 		int bytes;
