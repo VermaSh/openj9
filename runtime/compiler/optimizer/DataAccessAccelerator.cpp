@@ -135,7 +135,10 @@ int32_t TR_DataAccessAccelerator::processVariableCalls(TreeTopContainer *variabl
     // Process variable precision calls after iterating through all the nodes
     for (int i = 0; i < variableCallTreeTops->size(); ++i) {
         TR::TreeTop *treeTop = variableCallTreeTops->at(i);
-        TR::Node *callNode = treeTop->getNode()->getChild(0);
+        TR::Node *callNode = treeTop->getNode();
+        if (callNode->getOpCodeValue() == TR::treetop) {
+            callNode = callNode->getChild(0);
+        }
         TR::ResolvedMethodSymbol *callSymbol = callNode->getSymbol()->getResolvedMethodSymbol();
         if (callSymbol != NULL) {
             if (!comp()->getOption(TR_DisablePackedDecimalIntrinsics)) {

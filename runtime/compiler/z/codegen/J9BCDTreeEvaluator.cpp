@@ -5302,6 +5302,41 @@ int32_t getAddSubComputedResultPrecision(TR::Node *node, TR::CodeGenerator *cg)
 }
 
 /**
+ * The I4 field (result decimal count) of the VRI-f format BCD vector instructions (VAP, VSP, ...) is part of the
+ * instruction encoding, so a precision that is only known at run time (in a GPR) cannot be moved into it. Instead,
+ * this helper emits a binary search over the precision range [lo, hi] whose leaves each contain the instruction
+ * with a constant I4.
+ *
+ * Every leaf branches to \c endLabel, except the last one emitted (the lowest range), which falls through to it
+ * when \c fallThroughToEnd is true.
+ */
+static void generatePDVectorArithmeticDispatch(TR::CodeGenerator *cg, TR::Node *node, TR::InstOpCode::Mnemonic op,
+    TR::Register *targetReg, TR::Register *firstReg, TR::Register *secondReg, TR::Register *precisionReg,
+    uint8_t ignoreOverflowBit, int32_t lo, int32_t hi, TR::LabelSymbol *endLabel, bool fallThroughToEnd)
+{
+    if (lo == hi) {
+        generateVRIfInstruction(cg, op, node, targetReg, firstReg, secondReg, lo | ignoreOverflowBit, 0x1);
+        if (!fallThroughToEnd)
+            generateS390BranchInstruction(cg, TR::InstOpCode::BRC, TR::InstOpCode::COND_BRC, node, endLabel);
+        return;
+    }
+
+    // Upper half is [mid, hi], lower half is [lo, mid - 1]
+    int32_t mid = lo + (hi - lo + 1) / 2;
+    TR::LabelSymbol *lowerHalfLabel = generateLabelSymbol(cg);
+
+    generateS390CompareAndBranchInstruction(cg, TR::InstOpCode::C, node, precisionReg, mid, TR::InstOpCode::COND_BL,
+        lowerHalfLabel, false, false);
+
+    generatePDVectorArithmeticDispatch(cg, node, op, targetReg, firstReg, secondReg, precisionReg, ignoreOverflowBit,
+        mid, hi, endLabel, false);
+
+    generateS390LabelInstruction(cg, TR::InstOpCode::label, node, lowerHalfLabel);
+    generatePDVectorArithmeticDispatch(cg, node, op, targetReg, firstReg, secondReg, precisionReg, ignoreOverflowBit,
+        lo, mid - 1, endLabel, fallThroughToEnd);
+}
+
+/**
  * This evaluator helper function uses BCD vector instructions for PD arithmetic operations:
  *
  * -- pdadd
@@ -5314,16 +5349,12 @@ int32_t getAddSubComputedResultPrecision(TR::Node *node, TR::CodeGenerator *cg)
 TR::Register *J9::Z::TreeEvaluator::pdArithmeticVectorEvaluatorHelper(TR::Node *node, TR::InstOpCode::Mnemonic op,
     TR::CodeGenerator *cg)
 {
-    // Variable precision: the precision is a child, so the I4 immediate cannot come from it. Until a dispatch
-    // over the precision is added, use the maximum precision (31) as the RDC. Overflow handling is out of scope.
-    int32_t immediateValue = node->isVariablePrecision() ? TR_MAX_INPUT_PACKED_DECIMAL_PRECISION
-                                                         : node->getDecimalPrecision();
-    TR_ASSERT_FATAL((immediateValue >> 8) == 0, "Decimal precision (%d) exceeds 1 byte", immediateValue);
-
+    uint8_t ignoreOverflowBit = 0;
     if (cg->comp()->target().cpu.supportsFeature(OMR_FEATURE_S390_VECTOR_PACKED_DECIMAL_ENHANCEMENT_FACILITY)
         && cg->getIgnoreDecimalOverflowException()) {
-        immediateValue |= 0x80;
+        ignoreOverflowBit = 0x80;
     }
+
     TR::Node *firstChild = node->getFirstChild();
     TR::Node *secondChild = node->getSecondChild();
 
@@ -5332,19 +5363,45 @@ TR::Register *J9::Z::TreeEvaluator::pdArithmeticVectorEvaluatorHelper(TR::Node *
 
     // For simple PD Decimal Operations, let's set the mask to 0: no force positive nor set CC
     TR::Register *targetReg = cg->allocateRegister(TR_VRF);
-    generateVRIfInstruction(cg, op, node, targetReg, firstChildReg, secondChildReg, immediateValue, 0x1);
+
+    if (node->isVariablePrecision()) {
+        // Variable precision: the result precision is the third child and lives in a GPR, but the I4 field of the
+        // vector instruction is an immediate. Dispatch on the register value to an instruction with the matching
+        // constant. The precision diamond built by the DataAccessAccelerator guarantees 1 <= precision <= 31.
+        TR::Node *precisionNode = node->getThirdChild();
+        TR::Register *precisionReg = cg->evaluate(precisionNode);
+
+        TR::LabelSymbol *cFlowRegionStart = generateLabelSymbol(cg);
+        TR::LabelSymbol *cFlowRegionEnd = generateLabelSymbol(cg);
+
+        TR::RegisterDependencyConditions *deps = new (cg->trHeapMemory()) TR::RegisterDependencyConditions(0, 4, cg);
+        deps->addPostConditionIfNotAlreadyInserted(firstChildReg, TR::RealRegister::AssignAny);
+        deps->addPostConditionIfNotAlreadyInserted(secondChildReg, TR::RealRegister::AssignAny);
+        deps->addPostConditionIfNotAlreadyInserted(precisionReg, TR::RealRegister::AssignAny);
+        deps->addPostConditionIfNotAlreadyInserted(targetReg, TR::RealRegister::AssignAny);
+
+        generateS390LabelInstruction(cg, TR::InstOpCode::label, node, cFlowRegionStart, deps);
+        cFlowRegionStart->setStartInternalControlFlow();
+
+        generatePDVectorArithmeticDispatch(cg, node, op, targetReg, firstChildReg, secondChildReg, precisionReg,
+            ignoreOverflowBit, 1, TR_MAX_INPUT_PACKED_DECIMAL_PRECISION, cFlowRegionEnd, true);
+
+        generateS390LabelInstruction(cg, TR::InstOpCode::label, node, cFlowRegionEnd, deps);
+        cFlowRegionEnd->setEndInternalControlFlow();
+
+        cg->decReferenceCount(precisionNode);
+    } else {
+        int32_t immediateValue = node->getDecimalPrecision();
+        TR_ASSERT_FATAL((immediateValue >> 8) == 0, "Decimal precision (%d) exceeds 1 byte", immediateValue);
+
+        generateVRIfInstruction(cg, op, node, targetReg, firstChildReg, secondChildReg,
+            immediateValue | ignoreOverflowBit, 0x1);
+    }
+
     node->setRegister(targetReg);
 
     cg->decReferenceCount(firstChild);
     cg->decReferenceCount(secondChild);
-
-    if (node->isVariablePrecision()) {
-        // The result precision child is evaluated only for its reference count; the vector op takes the RDC as an
-        // immediate, so the precision value itself is not consumed here.
-        TR::Node *precisionNode = node->getThirdChild();
-        cg->evaluate(precisionNode);
-        cg->decReferenceCount(precisionNode);
-    }
 
     return targetReg;
 }
